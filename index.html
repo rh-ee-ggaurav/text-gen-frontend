@@ -1,0 +1,868 @@
+<!--
+  GenAI Chat Frontend
+  A chat web interface for the DistilGPT2 generative AI model deployed on RHOAI 3.5.
+  Supports two modes:
+    - Direct mode: sends requests straight to the model's /v1/chat/completions endpoint
+    - Guardrails mode: routes requests through the FMS Guardrails Orchestrator
+      which applies HAP (hate/abuse/profanity) and PII (regex) detectors
+      before and after model inference, blocking unsafe content
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GenAI Chat</title>
+<style>
+  :root {
+    --primary: #EE0000;
+    --primary-dark: #A30000;
+    --bg-dark: #1a1a2e;
+    --bg-sidebar: #16213e;
+    --bg-chat: #f8f9fa;
+    --bg-white: #ffffff;
+    --text-dark: #151515;
+    --text-light: #6c757d;
+    --text-white: #ffffff;
+    --user-msg: #0066CC;
+    --ai-msg: #e9ecef;
+    --border: #dee2e6;
+    --success: #3E8635;
+    --error: #EE0000;
+    --radius: 12px;
+    --teal: #009596;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: 'Red Hat Display', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-chat);
+    color: var(--text-dark);
+  }
+
+  /* ===== HEADER ===== */
+  header {
+    background: var(--bg-dark);
+    color: var(--text-white);
+    padding: 0.75rem 1.5rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-shrink: 0;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+    z-index: 10;
+  }
+
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .header-left .logo {
+    width: 32px;
+    height: 32px;
+    background: var(--primary);
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 1.1rem;
+  }
+
+  .header-left h1 {
+    font-size: 1.15rem;
+    font-weight: 600;
+  }
+
+  .header-left .model-badge {
+    background: rgba(255,255,255,0.15);
+    padding: 0.2rem 0.6rem;
+    border-radius: 12px;
+    font-size: 0.7rem;
+    font-weight: 500;
+    letter-spacing: 0.5px;
+    transition: all 0.3s;
+  }
+
+  .header-left .model-badge.guarded {
+    background: var(--teal);
+    color: white;
+  }
+
+  /* Connection bar */
+  .connection-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .connection-bar input {
+    width: 380px;
+    padding: 0.4rem 0.75rem;
+    border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 6px;
+    background: rgba(255,255,255,0.1);
+    color: white;
+    font-size: 0.8rem;
+    outline: none;
+    transition: border-color 0.2s;
+  }
+
+  .connection-bar input:focus {
+    border-color: var(--primary);
+  }
+
+  .connection-bar input::placeholder {
+    color: rgba(255,255,255,0.4);
+  }
+
+  /* Guardrails toggle */
+  .guardrails-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .guardrails-toggle .toggle-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: rgba(255,255,255,0.6);
+    letter-spacing: 0.3px;
+    transition: color 0.3s;
+  }
+
+  .guardrails-toggle.active .toggle-label {
+    color: #51cf66;
+  }
+
+  .toggle-track {
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: rgba(255,255,255,0.2);
+    position: relative;
+    transition: background 0.3s;
+    flex-shrink: 0;
+  }
+
+  .guardrails-toggle.active .toggle-track {
+    background: var(--success);
+  }
+
+  .toggle-thumb {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: white;
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    transition: transform 0.3s;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+  }
+
+  .guardrails-toggle.active .toggle-thumb {
+    transform: translateX(16px);
+  }
+
+  .btn-connect {
+    padding: 0.4rem 1rem;
+    border: none;
+    border-radius: 6px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+
+  .btn-connect.disconnected {
+    background: var(--primary);
+    color: white;
+  }
+
+  .btn-connect.connected {
+    background: var(--success);
+    color: white;
+  }
+
+  .btn-connect:hover {
+    opacity: 0.9;
+    transform: translateY(-1px);
+  }
+
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .status-dot.offline { background: #6c757d; }
+  .status-dot.online { background: #51cf66; box-shadow: 0 0 6px rgba(81,207,102,0.5); }
+  .status-dot.error { background: var(--error); }
+
+  /* ===== CHAT AREA ===== */
+  .chat-container {
+    flex: 1;
+    overflow-y: auto;
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+
+  .welcome-screen {
+    text-align: center;
+    margin: auto;
+    max-width: 500px;
+    padding: 2rem;
+  }
+
+  .welcome-screen .icon {
+    font-size: 3rem;
+    margin-bottom: 1rem;
+  }
+
+  .welcome-screen h2 {
+    font-size: 1.4rem;
+    margin-bottom: 0.75rem;
+    color: var(--text-dark);
+  }
+
+  .welcome-screen p {
+    color: var(--text-light);
+    line-height: 1.6;
+    margin-bottom: 1.5rem;
+  }
+
+  .welcome-screen .setup-steps {
+    text-align: left;
+    background: white;
+    border-radius: var(--radius);
+    padding: 1.25rem 1.5rem;
+    border: 1px solid var(--border);
+  }
+
+  .welcome-screen .setup-steps h3 {
+    font-size: 0.9rem;
+    color: var(--text-light);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    margin-bottom: 0.75rem;
+  }
+
+  .welcome-screen .setup-steps ol {
+    padding-left: 1.25rem;
+    color: var(--text-dark);
+    line-height: 2;
+    font-size: 0.9rem;
+  }
+
+  .example-prompts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    justify-content: center;
+    margin-top: 1rem;
+  }
+
+  .example-prompt {
+    padding: 0.4rem 0.9rem;
+    background: white;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    font-size: 0.8rem;
+    color: var(--text-dark);
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+
+  .example-prompt:hover {
+    background: var(--user-msg);
+    color: white;
+    border-color: var(--user-msg);
+  }
+
+  /* Messages */
+  .message {
+    display: flex;
+    gap: 0.75rem;
+    max-width: 760px;
+    width: 100%;
+    margin: 0 auto;
+    animation: fadeIn 0.3s ease;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .message.user {
+    flex-direction: row-reverse;
+  }
+
+  .message-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 0.8rem;
+    flex-shrink: 0;
+  }
+
+  .message.user .message-avatar {
+    background: var(--user-msg);
+    color: white;
+  }
+
+  .message.ai .message-avatar {
+    background: var(--primary);
+    color: white;
+  }
+
+  .message.blocked .message-avatar {
+    background: var(--error);
+    color: white;
+  }
+
+  .message-bubble {
+    padding: 0.85rem 1.1rem;
+    border-radius: var(--radius);
+    line-height: 1.6;
+    font-size: 0.9rem;
+    max-width: 80%;
+    word-wrap: break-word;
+  }
+
+  .message.user .message-bubble {
+    background: var(--user-msg);
+    color: white;
+    border-bottom-right-radius: 4px;
+  }
+
+  .message.ai .message-bubble {
+    background: var(--bg-white);
+    color: var(--text-dark);
+    border: 1px solid var(--border);
+    border-bottom-left-radius: 4px;
+  }
+
+  .message.blocked .message-bubble {
+    background: #FFF5F5;
+    color: var(--error);
+    border: 1px solid #FFC9C9;
+    border-bottom-left-radius: 4px;
+    font-weight: 500;
+  }
+
+  .message-meta {
+    font-size: 0.7rem;
+    color: var(--text-light);
+    margin-top: 0.3rem;
+  }
+
+  .message.user .message-meta {
+    text-align: right;
+    color: rgba(255,255,255,0.7);
+  }
+
+  .message.blocked .message-meta {
+    color: var(--error);
+  }
+
+  /* Loading dots */
+  .typing-indicator {
+    display: flex;
+    gap: 4px;
+    padding: 0.5rem 0;
+  }
+
+  .typing-indicator span {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-light);
+    animation: bounce 1.4s infinite ease-in-out;
+  }
+
+  .typing-indicator span:nth-child(1) { animation-delay: 0s; }
+  .typing-indicator span:nth-child(2) { animation-delay: 0.2s; }
+  .typing-indicator span:nth-child(3) { animation-delay: 0.4s; }
+
+  @keyframes bounce {
+    0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+    40% { transform: scale(1); opacity: 1; }
+  }
+
+  /* Error message */
+  .error-msg {
+    background: #FFF5F5;
+    border: 1px solid #FFC9C9;
+    color: var(--error);
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius);
+    font-size: 0.85rem;
+    max-width: 760px;
+    margin: 0 auto;
+    width: 100%;
+  }
+
+  /* ===== INPUT AREA ===== */
+  .input-area {
+    padding: 1rem 1.5rem 1.25rem;
+    background: var(--bg-white);
+    border-top: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .input-wrapper {
+    max-width: 760px;
+    margin: 0 auto;
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-end;
+  }
+
+  .input-wrapper textarea {
+    flex: 1;
+    padding: 0.75rem 1rem;
+    border: 2px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 0.9rem;
+    font-family: inherit;
+    resize: none;
+    outline: none;
+    transition: border-color 0.2s;
+    max-height: 120px;
+    min-height: 44px;
+    line-height: 1.4;
+  }
+
+  .input-wrapper textarea:focus {
+    border-color: var(--user-msg);
+  }
+
+  .input-wrapper textarea:disabled {
+    background: var(--bg-chat);
+    cursor: not-allowed;
+  }
+
+  .btn-send {
+    width: 44px;
+    height: 44px;
+    border: none;
+    border-radius: 50%;
+    background: var(--primary);
+    color: white;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s;
+    flex-shrink: 0;
+  }
+
+  .btn-send:hover:not(:disabled) {
+    background: var(--primary-dark);
+    transform: scale(1.05);
+  }
+
+  .btn-send:disabled {
+    background: var(--text-light);
+    cursor: not-allowed;
+  }
+
+  .btn-send svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .input-hint {
+    text-align: center;
+    font-size: 0.7rem;
+    color: var(--text-light);
+    margin-top: 0.5rem;
+    max-width: 760px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  /* ===== RESPONSIVE ===== */
+  @media (max-width: 768px) {
+    header { flex-direction: column; gap: 0.5rem; }
+    .connection-bar input { width: 100%; }
+    .connection-bar { width: 100%; flex-wrap: wrap; }
+    .message-bubble { max-width: 90%; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ===== HEADER ===== -->
+<header>
+  <div class="header-left">
+    <div class="logo">G</div>
+    <h1>GenAI Chat</h1>
+    <span class="model-badge" id="modelBadge">DistilGPT2</span>
+  </div>
+
+  <div class="connection-bar">
+    <span class="status-dot offline" id="statusDot"></span>
+    <input type="text" id="modelUrl"
+           placeholder="Enter model URL (e.g. https://text-gen-model-gen-ai-demo.apps.ocp4.example.com)"
+           value="">
+
+    <div class="guardrails-toggle" id="guardrailsToggle" onclick="toggleGuardrails()">
+      <span class="toggle-label">Guardrails</span>
+      <div class="toggle-track">
+        <div class="toggle-thumb"></div>
+      </div>
+    </div>
+
+    <button class="btn-connect disconnected" id="connectBtn" onclick="toggleConnect()">Connect</button>
+  </div>
+</header>
+
+<!-- ===== CHAT AREA ===== -->
+<div class="chat-container" id="chatContainer">
+  <div class="welcome-screen" id="welcomeScreen">
+    <div class="icon">&#129302;</div>
+    <h2>Welcome to GenAI Chat</h2>
+    <p>
+      This is a frontend for your DistilGPT2 generative AI model deployed on
+      Red Hat OpenShift AI 3.5. Enter your model's route URL above and click Connect.
+    </p>
+
+    <div class="setup-steps">
+      <h3>Quick Setup</h3>
+      <ol>
+        <li>Get your model route URL from OpenShift</li>
+        <li>Paste it in the URL field above</li>
+        <li>Click <strong>Connect</strong></li>
+        <li>Start chatting!</li>
+      </ol>
+    </div>
+
+    <div class="example-prompts" style="margin-top: 1.5rem;">
+      <span style="font-size:0.8rem; color: var(--text-light); width:100%; margin-bottom:0.25rem;">Try these prompts:</span>
+      <button class="example-prompt" onclick="useExample(this)">What is machine learning?</button>
+      <button class="example-prompt" onclick="useExample(this)">Tell me about containers</button>
+      <button class="example-prompt" onclick="useExample(this)">Hello, how are you?</button>
+      <button class="example-prompt" onclick="useExample(this)">Explain cloud computing</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== INPUT AREA ===== -->
+<div class="input-area">
+  <div class="input-wrapper">
+    <textarea id="userInput" rows="1" placeholder="Type your message..." disabled
+              onkeydown="handleKeyDown(event)" oninput="autoResize(this)"></textarea>
+    <button class="btn-send" id="sendBtn" onclick="sendMessage()" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/>
+      </svg>
+    </button>
+  </div>
+  <div class="input-hint">
+    DistilGPT2 is a small demo model (82M params). Responses may vary in quality.
+    Press Enter to send, Shift+Enter for new line.
+  </div>
+</div>
+
+<script>
+  let isConnected = false;
+  let isGenerating = false;
+  let guardrailsEnabled = false;
+  let conversationHistory = [];
+
+  const chatContainer = document.getElementById('chatContainer');
+  const welcomeScreen = document.getElementById('welcomeScreen');
+  const userInput = document.getElementById('userInput');
+  const sendBtn = document.getElementById('sendBtn');
+  const connectBtn = document.getElementById('connectBtn');
+  const statusDot = document.getElementById('statusDot');
+  const modelUrlInput = document.getElementById('modelUrl');
+  const modelBadge = document.getElementById('modelBadge');
+  const guardrailsToggle = document.getElementById('guardrailsToggle');
+
+  // Load saved state from localStorage
+  const savedUrl = localStorage.getItem('modelUrl');
+  if (savedUrl) modelUrlInput.value = savedUrl;
+
+  const savedGuardrails = localStorage.getItem('guardrailsEnabled');
+  if (savedGuardrails === 'true') {
+    guardrailsEnabled = true;
+    guardrailsToggle.classList.add('active');
+    modelBadge.textContent = 'DistilGPT2 + Guardrails';
+    modelBadge.classList.add('guarded');
+  }
+
+  function toggleGuardrails() {
+    guardrailsEnabled = !guardrailsEnabled;
+    guardrailsToggle.classList.toggle('active', guardrailsEnabled);
+    localStorage.setItem('guardrailsEnabled', guardrailsEnabled);
+
+    if (guardrailsEnabled) {
+      modelBadge.textContent = 'DistilGPT2 + Guardrails';
+      modelBadge.classList.add('guarded');
+    } else {
+      modelBadge.textContent = 'DistilGPT2';
+      modelBadge.classList.remove('guarded');
+    }
+  }
+
+  async function toggleConnect() {
+    if (isConnected) {
+      disconnect();
+      return;
+    }
+
+    const url = modelUrlInput.value.trim().replace(/\/+$/, '');
+    if (!url) {
+      alert('Please enter the model URL');
+      return;
+    }
+
+    connectBtn.textContent = 'Connecting...';
+    connectBtn.disabled = true;
+
+    try {
+      const healthUrl = guardrailsEnabled ? url + '/health' : url + '/health';
+      const response = await fetch(healthUrl, { mode: 'cors' }).catch(() => null);
+
+      if (response && response.ok) {
+        connectSuccess(url);
+      } else if (guardrailsEnabled) {
+        // Orchestrator may not have /health — try root or just accept
+        connectSuccess(url);
+      } else {
+        throw new Error('Health check failed');
+      }
+    } catch (err) {
+      statusDot.className = 'status-dot error';
+      connectBtn.textContent = 'Connect';
+      connectBtn.className = 'btn-connect disconnected';
+      connectBtn.disabled = false;
+      showError('Cannot connect to model. Check the URL and ensure the model is running. Error: ' + err.message);
+    }
+  }
+
+  function connectSuccess(url) {
+    isConnected = true;
+    localStorage.setItem('modelUrl', url);
+    statusDot.className = 'status-dot online';
+    connectBtn.textContent = 'Disconnect';
+    connectBtn.className = 'btn-connect connected';
+    connectBtn.disabled = false;
+    userInput.disabled = false;
+    sendBtn.disabled = false;
+    userInput.focus();
+  }
+
+  function disconnect() {
+    isConnected = false;
+    statusDot.className = 'status-dot offline';
+    connectBtn.textContent = 'Connect';
+    connectBtn.className = 'btn-connect disconnected';
+    userInput.disabled = true;
+    sendBtn.disabled = true;
+  }
+
+  async function sendMessage() {
+    if (!isConnected || isGenerating) return;
+
+    const text = userInput.value.trim();
+    if (!text) return;
+
+    if (welcomeScreen) welcomeScreen.style.display = 'none';
+
+    addMessage('user', text);
+    conversationHistory.push({ role: 'user', content: text });
+
+    userInput.value = '';
+    autoResize(userInput);
+
+    const typingEl = addTypingIndicator();
+    isGenerating = true;
+    sendBtn.disabled = true;
+
+    const url = modelUrlInput.value.trim().replace(/\/+$/, '');
+
+    try {
+      let endpoint, body;
+
+      if (guardrailsEnabled) {
+        endpoint = url + '/api/v2/chat/completions-detection';
+        body = {
+          model: 'distilgpt2',
+          messages: conversationHistory.slice(-6),
+          detectors: {
+            input: { hap_detector: {}, pii_detector: {} },
+            output: { hap_detector: {} }
+          },
+          max_tokens: 150,
+          temperature: 0.7
+        };
+      } else {
+        endpoint = url + '/v1/chat/completions';
+        body = {
+          model: 'distilgpt2',
+          messages: conversationHistory.slice(-6),
+          max_tokens: 150,
+          temperature: 0.7
+        };
+      }
+
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+
+      typingEl.remove();
+
+      if (!response.ok) {
+        if (guardrailsEnabled && response.status >= 400) {
+          addMessage('blocked', 'Content blocked by guardrails. The input was flagged by safety detectors.', 'Blocked by HAP / PII detector');
+          conversationHistory.pop();
+          return;
+        }
+        const errText = await response.text();
+        throw new Error('API error: ' + response.status + ' — ' + errText);
+      }
+
+      const data = await response.json();
+
+      // Check if guardrails flagged the content in the response body
+      if (guardrailsEnabled && data.detections) {
+        const hasDetection = Object.values(data.detections).some(detectorResults => {
+          if (Array.isArray(detectorResults)) {
+            return detectorResults.some(d => d.detection_type === 'input' || d.detection_type === 'output');
+          }
+          return false;
+        });
+        if (hasDetection) {
+          addMessage('blocked', 'Content blocked by guardrails. The input was flagged by safety detectors.', 'Blocked by HAP / PII detector');
+          conversationHistory.pop();
+          return;
+        }
+      }
+
+      const aiText = data.choices[0].message.content;
+      const tokens = data.usage || {};
+
+      let metaText = '';
+      if (tokens.prompt_tokens !== undefined) {
+        metaText = `${tokens.prompt_tokens} prompt + ${tokens.completion_tokens} completion = ${tokens.total_tokens} tokens`;
+      }
+      if (guardrailsEnabled) {
+        metaText = (metaText ? metaText + ' | ' : '') + 'Guardrails: passed';
+      }
+
+      addMessage('ai', aiText, metaText);
+      conversationHistory.push({ role: 'assistant', content: aiText });
+
+    } catch (err) {
+      typingEl.remove();
+      showError(err.message);
+    } finally {
+      isGenerating = false;
+      sendBtn.disabled = false;
+      userInput.focus();
+    }
+  }
+
+  function addMessage(role, text, meta) {
+    const div = document.createElement('div');
+    const cssClass = role === 'blocked' ? 'message blocked' : 'message ' + role;
+    div.className = cssClass;
+
+    const avatarLabel = role === 'user' ? 'U' : (role === 'blocked' ? '!' : 'G');
+
+    let metaHtml = '';
+    if (meta) {
+      metaHtml = `<div class="message-meta">${meta}</div>`;
+    }
+
+    div.innerHTML = `
+      <div class="message-avatar">${avatarLabel}</div>
+      <div>
+        <div class="message-bubble">${escapeHtml(text)}</div>
+        ${metaHtml}
+      </div>
+    `;
+
+    chatContainer.appendChild(div);
+    chatContainer.scrollTop = chatContainer.scrollHeight;
+    return div;
+  }
+
+  function addTypingIndicator() {
+    const div = document.createElement('div');
+    div.className = 'message ai';
+    div.innerHTML = `
+      <div class="message-avatar">G</div>
+      <div class="message-bubble">
+        <div class="typing-indicator">
+          <span></span><span></span><span></span>
+        </div>
+      </div>
+    `;
+    chatContainer.appendChild(div);
+    chatContainer.scrollTop = chatContainer.scrollHeight;
+    return div;
+  }
+
+  function showError(text) {
+    const div = document.createElement('div');
+    div.className = 'error-msg';
+    div.textContent = text;
+    chatContainer.appendChild(div);
+    chatContainer.scrollTop = chatContainer.scrollHeight;
+  }
+
+  function useExample(btn) {
+    if (!isConnected) {
+      alert('Connect to the model first');
+      return;
+    }
+    userInput.value = btn.textContent;
+    userInput.focus();
+    sendMessage();
+  }
+
+  function handleKeyDown(e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  }
+
+  function autoResize(el) {
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 120) + 'px';
+  }
+
+  function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str;
+    return div.innerHTML.replace(/\n/g, '<br>');
+  }
+</script>
+
+</body>
+</html>
