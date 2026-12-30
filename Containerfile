@@ -3,11 +3,11 @@
 # No build step needed — just copy the HTML and serve.
 FROM registry.access.redhat.com/ubi9/httpd-24:latest
 
-# Remove ssl.conf — it expects TLS certs that don't exist.
+# Empty out ssl.conf — the base image's startup script reads it,
+# so we can't delete it. An empty file disables SSL without breaking startup.
 # TLS is handled by the OpenShift route (Edge termination).
-# Use a wildcard to handle the file even if permissions block direct rm.
 USER 0
-RUN rm -f /etc/httpd/conf.d/ssl.conf
+RUN echo "" > /etc/httpd/conf.d/ssl.conf
 USER 1001
 
 # Copy the chat UI into the web server's document root
