@@ -522,8 +522,14 @@
   <div class="connection-bar">
     <span class="status-dot offline" id="statusDot"></span>
     <input type="text" id="modelUrl"
-           placeholder="Enter model URL (e.g. https://text-gen-model-gen-ai-demo.apps.ocp4.example.com)"
+           placeholder="Model URL (e.g. https://text-gen-model-gen-ai-demo.apps.example.com)"
            value="">
+    <input type="text" id="modelName"
+           placeholder="Model name (e.g. text-gen-model1-v12)"
+           style="width: 200px;" value="distilgpt2">
+    <input type="password" id="modelToken"
+           placeholder="Bearer token (optional)"
+           style="width: 180px;">
 
     <div class="guardrails-toggle" id="guardrailsToggle" onclick="toggleGuardrails()">
       <span class="toggle-label">Guardrails</span>
@@ -551,8 +557,8 @@
       <ol>
         <li>Get your model route URL from OpenShift</li>
         <li>Paste it in the URL field above</li>
-        <li>Click <strong>Connect</strong></li>
-        <li>Start chatting!</li>
+        <li>If token auth is enabled, paste the token</li>
+        <li>Click <strong>Connect</strong> and start chatting!</li>
       </ol>
     </div>
 
@@ -600,8 +606,18 @@
   const guardrailsToggle = document.getElementById('guardrailsToggle');
 
   // Load saved state from localStorage
+  const modelTokenInput = document.getElementById('modelToken');
+
+  const modelNameInput = document.getElementById('modelName');
+
   const savedUrl = localStorage.getItem('modelUrl');
   if (savedUrl) modelUrlInput.value = savedUrl;
+
+  const savedModelName = localStorage.getItem('modelName');
+  if (savedModelName) modelNameInput.value = savedModelName;
+
+  const savedToken = localStorage.getItem('modelToken');
+  if (savedToken) modelTokenInput.value = savedToken;
 
   const savedGuardrails = localStorage.getItem('guardrailsEnabled');
   if (savedGuardrails === 'true') {
@@ -641,8 +657,11 @@
     connectBtn.disabled = true;
 
     try {
-      const healthUrl = guardrailsEnabled ? url + '/health' : url + '/health';
-      const response = await fetch(healthUrl, { mode: 'cors' }).catch(() => null);
+      const healthUrl = url + '/health';
+      const healthHeaders = {};
+      const connectToken = document.getElementById('modelToken').value.trim();
+      if (connectToken) healthHeaders['Authorization'] = 'Bearer ' + connectToken;
+      const response = await fetch(healthUrl, { mode: 'cors', headers: healthHeaders }).catch(() => null);
 
       if (response && response.ok) {
         connectSuccess(url);
@@ -664,6 +683,8 @@
   function connectSuccess(url) {
     isConnected = true;
     localStorage.setItem('modelUrl', url);
+    localStorage.setItem('modelName', document.getElementById('modelName').value.trim());
+    localStorage.setItem('modelToken', document.getElementById('modelToken').value.trim());
     statusDot.className = 'status-dot online';
     connectBtn.textContent = 'Disconnect';
     connectBtn.className = 'btn-connect connected';
@@ -701,6 +722,7 @@
     sendBtn.disabled = true;
 
     const url = modelUrlInput.value.trim().replace(/\/+$/, '');
+    const modelName = document.getElementById('modelName').value.trim() || 'distilgpt2';
 
     try {
       let endpoint, body;
@@ -708,7 +730,7 @@
       if (guardrailsEnabled) {
         endpoint = url + '/api/v2/chat/completions-detection';
         body = {
-          model: 'distilgpt2',
+          model: modelName,
           messages: conversationHistory.slice(-6),
           detectors: {
             input: { hap_detector: {}, pii_detector: {} },
@@ -720,16 +742,20 @@
       } else {
         endpoint = url + '/v1/chat/completions';
         body = {
-          model: 'distilgpt2',
+          model: modelName,
           messages: conversationHistory.slice(-6),
           max_tokens: 150,
           temperature: 0.7
         };
       }
 
+      const headers = { 'Content-Type': 'application/json' };
+      const token = document.getElementById('modelToken').value.trim();
+      if (token) headers['Authorization'] = 'Bearer ' + token;
+
       const response = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: headers,
         body: JSON.stringify(body)
       });
 
