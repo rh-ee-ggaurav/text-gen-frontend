@@ -539,6 +539,7 @@
     </div>
 
     <button class="btn-connect disconnected" id="connectBtn" onclick="toggleConnect()">Connect</button>
+    <button class="btn-connect disconnected" id="clearBtn" onclick="clearChat()" style="background:#6c757d;color:white;">Clear</button>
   </div>
 </header>
 
@@ -703,6 +704,15 @@
     sendBtn.disabled = true;
   }
 
+  function clearChat() {
+    conversationHistory = [];
+    chatContainer.innerHTML = '';
+    if (welcomeScreen) {
+      chatContainer.appendChild(welcomeScreen);
+      welcomeScreen.style.display = '';
+    }
+  }
+
   async function sendMessage() {
     if (!isConnected || isGenerating) return;
 
@@ -731,7 +741,7 @@
         endpoint = url + '/api/v2/chat/completions-detection';
         body = {
           model: modelName,
-          messages: conversationHistory.slice(-6),
+          messages: [{ role: 'user', content: text }],
           detectors: {
             input: { hap_detector: {}, pii_detector: {} },
             output: { hap_detector: {} }
@@ -743,7 +753,7 @@
         endpoint = url + '/v1/chat/completions';
         body = {
           model: modelName,
-          messages: conversationHistory.slice(-6),
+          messages: [{ role: 'user', content: text }],
           max_tokens: 150,
           temperature: 0.7
         };
