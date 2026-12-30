@@ -3,6 +3,9 @@
 # No build step needed — just copy the HTML and serve.
 FROM registry.access.redhat.com/ubi9/httpd-24:latest
 
+# Remove SSL config — TLS is handled by the OpenShift route
+RUN rm -f /etc/httpd/conf.d/ssl.conf
+
 # Copy the chat UI into the web server's document root
 COPY index.html /var/www/html/
 
