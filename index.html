@@ -798,7 +798,10 @@
         }
       }
 
-      const aiText = data.choices[0].message.content;
+      let aiText = data.choices[0].message.content.trim();
+      if (aiText.toLowerCase().startsWith('assistant:')) {
+        aiText = aiText.substring('assistant:'.length).trim();
+      }
       const tokens = data.usage || {};
 
       let metaText = '';
