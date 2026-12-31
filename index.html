@@ -3,9 +3,11 @@
   A chat web interface for the DistilGPT2 generative AI model deployed on RHOAI 3.5.
   Supports two modes:
     - Direct mode: sends requests straight to the model's /v1/chat/completions endpoint
-    - Guardrails mode: routes requests through the FMS Guardrails Orchestrator
-      which applies HAP (hate/abuse/profanity) and PII (regex) detectors
+    - Guardrails mode: routes requests through NeMo Guardrails service
+      which applies PII detection, regex filtering, and LLM self-check rails
       before and after model inference, blocking unsafe content
+  NeMo Guardrails uses the same OpenAI-compatible API (/v1/chat/completions),
+  so the only change is the URL - from the model route to the guardrails route.
 -->
 <!DOCTYPE html>
 <html lang="en">
@@ -532,11 +534,14 @@
            style="width: 180px;">
 
     <div class="guardrails-toggle" id="guardrailsToggle" onclick="toggleGuardrails()">
-      <span class="toggle-label">Guardrails</span>
+      <span class="toggle-label">NeMo</span>
       <div class="toggle-track">
         <div class="toggle-thumb"></div>
       </div>
     </div>
+    <input type="text" id="guardrailsUrl"
+           placeholder="Guardrails URL (e.g. https://nemo-guardrails-...apps.example.com)"
+           style="width: 340px; display: none;" value="">
 
     <button class="btn-connect disconnected" id="connectBtn" onclick="toggleConnect()">Connect</button>
     <button class="btn-connect disconnected" id="clearBtn" onclick="clearChat()" style="background:#6c757d;color:white;">Clear</button>
@@ -620,21 +625,30 @@
   const savedToken = localStorage.getItem('modelToken');
   if (savedToken) modelTokenInput.value = savedToken;
 
+  const guardrailsUrlInput = document.getElementById('guardrailsUrl');
+
   const savedGuardrails = localStorage.getItem('guardrailsEnabled');
   if (savedGuardrails === 'true') {
     guardrailsEnabled = true;
     guardrailsToggle.classList.add('active');
-    modelBadge.textContent = 'DistilGPT2 + Guardrails';
+    modelBadge.textContent = 'DistilGPT2 + NeMo Guardrails';
     modelBadge.classList.add('guarded');
+    guardrailsUrlInput.style.display = '';
   }
+
+  const savedGuardrailsUrl = localStorage.getItem('guardrailsUrl');
+  if (savedGuardrailsUrl) guardrailsUrlInput.value = savedGuardrailsUrl;
 
   function toggleGuardrails() {
     guardrailsEnabled = !guardrailsEnabled;
     guardrailsToggle.classList.toggle('active', guardrailsEnabled);
     localStorage.setItem('guardrailsEnabled', guardrailsEnabled);
 
+    // Show/hide the guardrails URL field
+    guardrailsUrlInput.style.display = guardrailsEnabled ? '' : 'none';
+
     if (guardrailsEnabled) {
-      modelBadge.textContent = 'DistilGPT2 + Guardrails';
+      modelBadge.textContent = 'DistilGPT2 + NeMo Guardrails';
       modelBadge.classList.add('guarded');
     } else {
       modelBadge.textContent = 'DistilGPT2';
@@ -667,7 +681,7 @@
       if (response && response.ok) {
         connectSuccess(url);
       } else if (guardrailsEnabled) {
-        // Orchestrator may not have /health — try root or just accept
+        // NeMo Guardrails may not have /health — just accept the connection
         connectSuccess(url);
       } else {
         throw new Error('Health check failed');
@@ -686,6 +700,7 @@
     localStorage.setItem('modelUrl', url);
     localStorage.setItem('modelName', document.getElementById('modelName').value.trim());
     localStorage.setItem('modelToken', document.getElementById('modelToken').value.trim());
+    localStorage.setItem('guardrailsUrl', guardrailsUrlInput.value.trim());
     statusDot.className = 'status-dot online';
     connectBtn.textContent = 'Disconnect';
     connectBtn.className = 'btn-connect connected';
@@ -731,32 +746,27 @@
     isGenerating = true;
     sendBtn.disabled = true;
 
-    const url = modelUrlInput.value.trim().replace(/\/+$/, '');
+    const modelUrl = modelUrlInput.value.trim().replace(/\/+$/, '');
+    const guardrailsUrl = guardrailsUrlInput.value.trim().replace(/\/+$/, '');
     const modelName = document.getElementById('modelName').value.trim() || 'distilgpt2';
 
-    try {
-      let endpoint, body;
+    // NeMo Guardrails uses the same OpenAI-compatible /v1/chat/completions endpoint
+    // The only difference is the URL: model route vs guardrails route
+    const baseUrl = (guardrailsEnabled && guardrailsUrl) ? guardrailsUrl : modelUrl;
 
+    try {
+      const endpoint = baseUrl + '/v1/chat/completions';
+      const body = {
+        model: modelName,
+        messages: [{ role: 'user', content: text }],
+        max_tokens: 150,
+        temperature: 0.7
+      };
+
+      // When guardrails is on, ask NeMo to log which rails ran
+      // This lets us show the user which rail blocked the content
       if (guardrailsEnabled) {
-        endpoint = url + '/api/v2/chat/completions-detection';
-        body = {
-          model: modelName,
-          messages: [{ role: 'user', content: text }],
-          detectors: {
-            input: { hap_detector: {}, pii_detector: {} },
-            output: { hap_detector: {} }
-          },
-          max_tokens: 150,
-          temperature: 0.7
-        };
-      } else {
-        endpoint = url + '/v1/chat/completions';
-        body = {
-          model: modelName,
-          messages: [{ role: 'user', content: text }],
-          max_tokens: 150,
-          temperature: 0.7
-        };
+        body.guardrails = { options: { log: { activated_rails: true } } };
       }
 
       const headers = { 'Content-Type': 'application/json' };
@@ -772,31 +782,11 @@
       typingEl.remove();
 
       if (!response.ok) {
-        if (guardrailsEnabled && response.status >= 400) {
-          addMessage('blocked', 'Content blocked by guardrails. The input was flagged by safety detectors.', 'Blocked by HAP / PII detector');
-          conversationHistory.pop();
-          return;
-        }
         const errText = await response.text();
-        throw new Error('API error: ' + response.status + ' — ' + errText);
+        throw new Error('API error: ' + response.status + ' -- ' + errText);
       }
 
       const data = await response.json();
-
-      // Check if guardrails flagged the content in the response body
-      if (guardrailsEnabled && data.detections) {
-        const hasDetection = Object.values(data.detections).some(detectorResults => {
-          if (Array.isArray(detectorResults)) {
-            return detectorResults.some(d => d.detection_type === 'input' || d.detection_type === 'output');
-          }
-          return false;
-        });
-        if (hasDetection) {
-          addMessage('blocked', 'Content blocked by guardrails. The input was flagged by safety detectors.', 'Blocked by HAP / PII detector');
-          conversationHistory.pop();
-          return;
-        }
-      }
 
       let aiText = data.choices[0].message.content.trim();
       if (aiText.toLowerCase().startsWith('assistant:')) {
@@ -804,12 +794,32 @@
       }
       const tokens = data.usage || {};
 
+      // Check if NeMo Guardrails blocked the content
+      // When a rail blocks, NeMo returns a refusal message like "I don't know the answer to that."
+      // We detect this by checking the activated_rails log for any rail with stop: true
+      let blockedByRail = null;
+      if (guardrailsEnabled && data.guardrails && data.guardrails.log) {
+        const activatedRails = data.guardrails.log.activated_rails || [];
+        const stoppedRail = activatedRails.find(r => r.stop === true);
+        if (stoppedRail) {
+          blockedByRail = stoppedRail.name;
+        }
+      }
+
+      if (blockedByRail) {
+        addMessage('blocked',
+          'Content blocked by NeMo Guardrails.',
+          'Blocked by: ' + blockedByRail);
+        conversationHistory.pop();
+        return;
+      }
+
       let metaText = '';
       if (tokens.prompt_tokens !== undefined) {
         metaText = `${tokens.prompt_tokens} prompt + ${tokens.completion_tokens} completion = ${tokens.total_tokens} tokens`;
       }
       if (guardrailsEnabled) {
-        metaText = (metaText ? metaText + ' | ' : '') + 'Guardrails: passed';
+        metaText = (metaText ? metaText + ' | ' : '') + 'NeMo Guardrails: passed';
       }
 
       addMessage('ai', aiText, metaText);
